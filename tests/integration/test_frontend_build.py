@@ -43,8 +43,12 @@ class BuildContext:
         # FINTRACK-49 (2026-08-09): the production incident that added
         # Google to the required list also broke this suite's own build
         # until it supplied a value here too.
+        # FINTRACK-80: values must also clear buildEnvGuard.ts's placeholder
+        # deny-list (substrings placeholder/changeme/your-/example), so the
+        # API URL matches the FINTRACK-80 feature file's own happy-path value
+        # rather than an *.example.com host the guard now rejects.
         self.env: dict[str, str] = {
-            "VITE_API_BASE_URL": "https://api.fintrack.example.com",
+            "VITE_API_BASE_URL": "https://api.fintrack.app",
             "VITE_GOOGLE_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
         }
         self.injected_type_error_file: Path | None = None
