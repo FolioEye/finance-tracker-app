@@ -9,6 +9,7 @@
 - **Who is affected:** whoever sets the production build secrets. A build with a placeholder-looking secret now fails in CI instead of shipping. End users see no change; `npm run dev` and vitest are exempt.
 - **No change to:** API, database, migrations, runtime frontend behaviour.
 - **Known limits (pinned by tests):** deny-list only, not a reachability check. `replace-me`, `your_client_id`, `yourclientid`, `change-me` and `*.invalid` are NOT rejected. `apps/web/.env.example` still uses `replace-me` (BA bug, carried over, no ticket raised).
+- **Build identity (`image_tag`):** the frontend deploys to Hostinger by FTP, so there is no container image. `image_tag` in the audit envelope is the git commit SHA of the PR #75 head at the time of the release envelope, not a registry image. `rollback_tag` is likewise a git commit.
 - **Follow-ups:** post-build smoke test that calls the configured API URL (out of scope); 2 pre-existing failing `ProtectedRoute.test.tsx` tests; vitest is not run by CI.
 
 ## Release risks to read first
@@ -27,7 +28,7 @@
 
 ## Deploy plan
 
-1. Monty reviews PR #75 (head `ee5a221`, plus this document) and merges `main` into the branch or rebases; CI must be green on the merged head.
+1. Monty reviews PR #75 (head is the commit named by `image_tag` in the envelope) and merges `main` into the branch or rebases; CI must be green on the merged head.
 2. Monty merges the PR by hand (workflow file change).
 3. `main` push runs Security Scan → Test Suite → E2E → Build Frontend. The new guard runs inside `npm run build` with the production secrets.
 4. `deploy-frontend-production` pauses for the required reviewer; approve only if Build Frontend succeeded.
