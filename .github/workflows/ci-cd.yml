@@ -362,14 +362,16 @@ jobs:
           # is not automatable -- so the real value would never be exercised,
           # and baking a live OAuth client id into a throwaway CI build buys
           # nothing. Kept obviously-fake so it can never be mistaken for real
-          # config; vite.config.ts's own comment notes that this guard checks
-          # presence, not validity, and that a plausible-looking placeholder in
-          # secrets once caused a live production incident.
+          # config. Since FINTRACK-80 the build guard (apps/web/buildEnvGuard.ts)
+          # also rejects deny-listed placeholder values (substrings
+          # placeholder/changeme/your-/example; whole values undefined/null/
+          # todo/xxx), so this dummy must avoid those words while still
+          # reading as fake.
           #
           # CONSEQUENCE, stated rather than left implicit: the Google sign-in
           # path is NOT exercised by the E2E tier. That belongs to FINTRACK-38
           # and is not covered here.
-          VITE_GOOGLE_CLIENT_ID: e2e-placeholder-not-a-real-client-id.apps.googleusercontent.com
+          VITE_GOOGLE_CLIENT_ID: e2e-dummy-not-a-real-client-id.apps.googleusercontent.com
 
       - name: Run Playwright
         # playwright.config.ts's webServer starts `vite preview` on 5173 and
