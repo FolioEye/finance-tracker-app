@@ -1,0 +1,57 @@
+# FINTRACK-88 — Test Plan and Requirements Traceability Matrix
+
+Story: sign out must end the session (revoke refresh token, delete cookie), not only clear the in-memory token. Tier: Mid-market (`docs/security-performance-parameters.md`). Stage: QA_LEAD, 2026-12-09.
+Code under test: Tech Lead commit `ff94b97` on `fix/FINTRACK-88-sign-out-ends-session`. ACs: story handover (AC1-AC7) plus Gatekeeper decision of 2026-12-09 (failed logout still clears local state; second protected route; E2E asserts the logout call). Gherkin: `tests/features/FINTRACK-88-sign-out-ends-session.feature` (9 scenarios).
+No PM envelope exists for this story (Bug card, no parent); traceability starts at the BA feature file.
+
+## Scope
+In: `signOut()` and the refresh-epoch guard in `apps/web/src/api/auth.ts`; `authStore` (`signOutStatus`, `sessionEpoch`); `NavBar` Sign out button; `ProtectedRoute` "Signing out" / failure states; API behaviour of `POST /api/v1/auth/logout` and `/refresh` after logout.
+Out (per story): "sign out everywhere"; signing out other open tabs.
+Not applicable: load test, DB/pool checks, OpenAPI contract test (no API code changed), FAPI, new user-text inputs (so no new SQLi/XSS surface). Load/contract/accessibility tools are still not chosen in the QA tooling record; this is not a new gap from this story.
+
+## Approach per layer
+- Unit (vitest): `auth.signOut.test.ts` (AC1, AC4, AC5, AC6, double-click, ordering, FINTRACK-60 regression), `ProtectedRoute.test.tsx` (pending/failed/retry states).
+- Integration (pytest): `tests/integration/test_sign_out_ends_session_api.py` (AC3: captured token rejected; cookie deletion; rotated-token logout).
+- E2E (Playwright, CI): `apps/web/e2e/sign-out.spec.ts` (AC2, AC7; asserts the logout network call; two protected routes; failed-logout path).
+- Security: AC3 (token replay after logout), AC4 (no data shown after failed logout), AC5 (cache cleared), AC6 (in-flight refresh race). Missing/expired-token auth bypass on logout is covered by the "no bearer token" assertion.
+
+## Entry / exit criteria and risks
+Entry: commit `ff94b97`, tests present. Exit: every AC has a passing automated test, CI green, no open blocking defect.
+Risks: (1) API integration test and Playwright spec could not be executed in this QA environment (see Results). (2) `npm test` (bare `vitest run`) collects Playwright specs and fails 5 files; CI does not run vitest, so unit tests are local evidence only. Pre-existing: it includes `e2e/transactions.spec.ts` from an earlier story. (3) AC4 failure state is not persisted across a page reload: after a failed logout, reloading restores the session via the still-valid cookie, which is correct but should be known to the product owner.
+
+## Results (what was actually run, 2026-12-09, local, Windows)
+| Check | Command | Result |
+|---|---|---|
+| Web unit, `src/` | `npx vitest run src` | 12 files, 58 tests passed, 0 failed |
+| Web unit, whole app dir (regression) | `npx vitest run` | 121 tests passed, 0 failed; 5 files failed to load (Playwright specs collected by vitest, not test failures) |
+| Typecheck | `npx tsc --noEmit` | exit 0 |
+| API integration | `pytest tests/integration/test_sign_out_ends_session_api.py` | NOT RUN: `pytest_asyncio` is not installed in this environment (conftest import error) |
+| Playwright E2E | `npx playwright test e2e/sign-out.spec.ts` | NOT RUN: Chromium is not installed here (browser launch error); 2 tests errored before executing |
+| Full Python suite (regression) | not run | same missing dependency |
+No coverage percentage was measured. No CI run URL exists yet for this branch.
+
+## RTM
+| AC | Requirement | Test cases | Status |
+|---|---|---|---|
+| AC1 | Sign out calls POST /auth/logout | auth.signOut.test.ts "AC1: calls POST ... no bearer token"; e2e sign-out.spec.ts test 1 | unit pass; E2E not run |
+| AC2 | Protected routes show sign-in after sign out | auth.signOut.test.ts "AC1/AC2"; ProtectedRoute.test.tsx; e2e test 1 (/dashboard and /transactions) | unit pass; E2E not run |
+| AC3 | Captured refresh token rejected after sign out | test_sign_out_ends_session_api.py (3 tests) | not run |
+| AC4 | Failed logout: warn, retry, no false success; local data cleared | auth.signOut.test.ts (500, network+retry); ProtectedRoute.test.tsx (failed, retry); e2e test 2 | unit pass; E2E not run |
+| AC5 | React Query cache cleared | auth.signOut.test.ts "AC5" | pass |
+| AC6 | In-flight refresh must not restore session | auth.signOut.test.ts "AC6" plus FINTRACK-60 regression test | pass |
+| AC7 | Browser test, runs in CI, asserts logout call | e2e/sign-out.spec.ts; `.github/workflows/ci-cd.yml` runs `playwright test` | written; CI result pending |
+| Extra | Double-click sends one logout | auth.signOut.test.ts "double-click" | pass |
+| Extra | Expired access token still signs out | "no bearer token" assertion (AC1 test) | pass |
+
+## Mid-market gates
+- SAST/SCA triage: not verified by QA in this run (no Tech Lead SAST output was available to read). Recorded as an open item, not a pass.
+- OWASP API Top 10: no endpoint changed; the existing `/logout` endpoint (FINTRACK-14) is exercised by the integration tests above once they run.
+- WCAG audit: not run (no audit tool chosen). New UI is a status screen with `role="status"` / `role="alert"` and a button; manual keyboard/ARIA audit still owed.
+- Tautology spot-check: assertions check network calls, store state and rendered output; none found tautological.
+- Defect escape rate: not computed (no post-release defect data for this story).
+
+## Regression check
+Shared files touched from earlier stories: `apps/web/src/api/auth.ts` and `authStore.ts` (FINTRACK-60 silent refresh), `ProtectedRoute.tsx` (FINTRACK-52/57/58). The FINTRACK-60 bootstrap regression test and the existing ProtectedRoute tests passed in the vitest run above. The Python suite was not run.
+
+## Recommendation
+Do not treat as release-ready until CI (pytest + Playwright) is green for this branch. Human approval gate stays on.
