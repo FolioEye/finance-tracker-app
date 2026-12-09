@@ -620,7 +620,12 @@ jobs:
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
       - name: Upload dist artifact
         uses: actions/upload-artifact@v4
-        with: { name: frontend-dist, path: apps/web/dist }
+        with:
+          name: frontend-dist
+          path: apps/web/dist
+          # FINTRACK-69: upload-artifact skips dotfiles by default, which
+          # silently dropped dist/.htaccess (the SPA fallback) from every deploy.
+          include-hidden-files: true
 
   # ─── STAGE 4a: Deploy to STAGING ─────────────────────────────────
   # Railway: auto-deploys apps/api from the staging branch (connected via Railway's
@@ -635,6 +640,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: frontend-dist, path: dist }
+      - name: Check the SPA fallback is in the build (FINTRACK-69)
+        run: test -s dist/.htaccess || { echo "::error::dist/.htaccess is missing; deep links would 404"; exit 1; }
       - name: FTP deploy to Hostinger staging
         uses: SamKirkland/FTP-Deploy-Action@v4.3.4
         with:
@@ -661,6 +668,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: frontend-dist, path: dist }
+      - name: Check the SPA fallback is in the build (FINTRACK-69)
+        run: test -s dist/.htaccess || { echo "::error::dist/.htaccess is missing; deep links would 404"; exit 1; }
       - name: FTP deploy to Hostinger production
         uses: SamKirkland/FTP-Deploy-Action@v4.3.4
         with:
