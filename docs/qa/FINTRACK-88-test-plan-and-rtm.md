@@ -33,13 +33,13 @@ No coverage percentage was measured. No CI run URL exists yet for this branch.
 ## RTM
 | AC | Requirement | Test cases | Status |
 |---|---|---|---|
-| AC1 | Sign out calls POST /auth/logout | auth.signOut.test.ts "AC1: calls POST ... no bearer token"; e2e sign-out.spec.ts test 1 | unit pass; E2E not run |
-| AC2 | Protected routes show sign-in after sign out | auth.signOut.test.ts "AC1/AC2"; ProtectedRoute.test.tsx; e2e test 1 (/dashboard and /transactions) | unit pass; E2E not run |
-| AC3 | Captured refresh token rejected after sign out | test_sign_out_ends_session_api.py (3 tests); e2e sign-out.spec.ts test 3 (real cookie, replay -> 401) | CI passed on ff94b97 for the API test; E2E test 3 pending CI |
-| AC4 | Failed logout: warn, retry, no false success; local data cleared | auth.signOut.test.ts (500, network+retry); ProtectedRoute.test.tsx (failed, retry); e2e test 2 | unit pass; E2E not run |
+| AC1 | Sign out calls POST /auth/logout | auth.signOut.test.ts "AC1: calls POST ... no bearer token"; e2e sign-out.spec.ts test 1 | unit pass; E2E pass in CI run 48487353374 |
+| AC2 | Protected routes show sign-in after sign out | auth.signOut.test.ts "AC1/AC2"; ProtectedRoute.test.tsx; e2e test 1 (/dashboard and /transactions) | unit pass; E2E pass in CI run 48487353374 |
+| AC3 | Captured refresh token rejected after sign out | test_sign_out_ends_session_api.py (3 tests); e2e sign-out.spec.ts test 3 (real cookie, replay -> exactly 401) | pass in CI run 48487353374 (API tests and E2E test 3) |
+| AC4 | Failed logout: warn, retry, no false success; local data cleared | auth.signOut.test.ts (500, network+retry); ProtectedRoute.test.tsx (failed, retry); e2e test 2 | unit pass; E2E pass in CI run 48487353374 |
 | AC5 | React Query cache cleared | auth.signOut.test.ts "AC5" | pass |
-| AC6 | In-flight refresh must not restore session; logout waits for it | auth.signOut.test.ts "AC6" (order-proving, mutation-checked) plus FINTRACK-60 regression test | pass locally (10/10) |
-| AC7 | Browser test, runs in CI, asserts logout call | e2e/sign-out.spec.ts; `.github/workflows/ci-cd.yml` runs `playwright test` | written; CI result pending |
+| AC6 | In-flight refresh must not restore session; logout waits for it | auth.signOut.test.ts "AC6" (order-proving, mutation-checked) plus FINTRACK-60 regression test | pass locally (10/10); mutation check re-run independently by the Story Manager |
+| AC7 | Browser test, runs in CI, asserts logout call | e2e/sign-out.spec.ts; `.github/workflows/ci-cd.yml` runs `playwright test` | pass in CI run 48487353374 (8/8, no retries) |
 | Extra | Double-click sends one logout | auth.signOut.test.ts "double-click" | pass |
 | Extra | Expired access token still signs out | "no bearer token" assertion (AC1 test) | pass |
 
@@ -59,5 +59,13 @@ Gap 2, E2E second visitor. Option taken: real login through the API. New E2E tes
 Not run locally: the new E2E test 3 (Docker daemon is not running, so no Postgres/Redis/API; it was only listed and typechecked) and the pytest suite. They are left to CI on the PR after the push. Run locally this rework: `npx vitest run src/api/auth.signOut.test.ts` 10/10 passed, `npx tsc --noEmit` exit 0, eslint clean on the two changed files, `npx playwright test --list` shows 3 tests. Bare `npx vitest run` still shows the same 5 Playwright-spec files failing to load, identical with my changes stashed.
 CI evidence supplied by Monty for the earlier commit ff94b97 (not a run of this rework): https://github.com/FolioEye/finance-tracker-app/actions/runs/48292502647 passed Test Suite (coverage 91.77%), E2E (Playwright), Security Scan.
 
+## Rework 2026-12-10, second pass (CI failure on E2E test 3)
+CI run https://github.com/FolioEye/finance-tracker-app/actions/runs/48483039477 (merge of `983612a`) failed E2E test 3 only. Attempt 1: login straight after a 201 register returned 401. Retries: the token replay to `POST /api/v1/auth/refresh` returned 429, not 401. Cause of the 429: `/auth/register` and `/auth/refresh` are slowapi-limited and keyed on the client IP (`get_remote_address`), and in CI every caller is localhost, so the other specs and retries exhaust one shared bucket before the replay. A 429 means the limiter answered and revocation was never exercised.
+Fix (commit `d05399f`, test code only; no application code, limits or workflow changed): test 3's direct API calls (register, login, replay) go to `127.0.0.1` with a unique `X-Forwarded-For` from TEST-NET-3 (203.0.113.0/24, RFC 5737). uvicorn trusts that header only when the TCP peer is `127.0.0.1` (`forwarded_allow_ips` default), so the test gets its own rate-limit bucket. Browser traffic still shares the localhost bucket; its outcome (redirect to `/login`) is the same for 401 or 429. The replay must still be exactly 401; a 429 fails with a message saying the limiter answered. A login 401 straight after register is retried at most 3 times with short pauses, and every status and body goes into the failure message.
+Login-after-register 401, cause not confirmed: the leading hypothesis is that the new user is committed in the DB-session dependency teardown, which FastAPI runs after the response is sent, so a fast login can arrive before the commit. If confirmed, that is an application defect outside this story and should get its own bug card.
+
+## CI result for the final branch state
+CI run https://github.com/FolioEye/finance-tracker-app/actions/runs/48487353374 on commit `d05399f`: Test Suite passed (727 tests, coverage 91.77% against the 80% gate), E2E (Playwright) 8 passed, 0 failed, no retries (includes test 3), Security Scan passed. Read from the job logs on 2026-12-10.
+
 ## Recommendation
-Do not treat as release-ready until CI (pytest + Playwright) is green for this branch. Human approval gate stays on.
+Exit criteria met: every AC has a passing automated test and CI is green on `d05399f`. Open, non-blocking: SAST/SCA triage and the WCAG audit (Mid-market gates above). Human approval gate stays on for Release.
