@@ -148,20 +148,37 @@ describe("signOut (FINTRACK-88)", () => {
   });
 
   it("AC6: a refresh in flight at sign-out is discarded and logout waits for it", async () => {
+    // Every fetch is recorded in call order, and the refresh response is a
+    // promise only this test can settle. That makes the order observable:
+    // "logout" can only appear in the log after "refresh settled" if
+    // signOut() really waited for the in-flight refresh.
+    const events: string[] = [];
     const refreshResponse = deferred<Response>();
     fetchMock.mockImplementation((url: string) => {
-      if (url.endsWith("/api/v1/auth/refresh")) return refreshResponse.promise;
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        events.push("refresh requested");
+        return refreshResponse.promise;
+      }
+      if (url.endsWith("/api/v1/auth/logout")) events.push("logout requested");
       return Promise.resolve(jsonResponse(200, {}));
     });
 
     const bootstrap = bootstrapSession();
     const result = signOut(deps());
 
-    // Logout must not go out while the refresh is still rotating the cookie,
-    // otherwise it would revoke the old token and the new one would survive.
-    await Promise.resolve();
+    // Drain every pending microtask and timer several times over. A single
+    // `await Promise.resolve()` would return while signOut() is still parked
+    // on cancelQueries(), so it would pass even with the wait removed.
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    // The refresh really is held open, and logout has not gone out behind it.
+    expect(events).toEqual(["refresh requested"]);
     expect(logoutCalls(fetchMock)).toHaveLength(0);
 
+    // Let the refresh finish. Only now may logout be sent.
+    events.push("refresh settled");
     refreshResponse.resolve(
       jsonResponse(200, {
         user_id: "user-a",
@@ -173,8 +190,10 @@ describe("signOut (FINTRACK-88)", () => {
     await bootstrap;
     await expect(result).resolves.toBe("signed_out");
 
-    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(events).toEqual(["refresh requested", "refresh settled", "logout requested"]);
     expect(logoutCalls(fetchMock)).toHaveLength(1);
+    // The token the stale refresh brought back was discarded, not applied.
+    expect(useAuthStore.getState().accessToken).toBeNull();
   });
 
   it("a later login clears a failed sign-out notice", async () => {

@@ -35,10 +35,10 @@ No coverage percentage was measured. No CI run URL exists yet for this branch.
 |---|---|---|---|
 | AC1 | Sign out calls POST /auth/logout | auth.signOut.test.ts "AC1: calls POST ... no bearer token"; e2e sign-out.spec.ts test 1 | unit pass; E2E not run |
 | AC2 | Protected routes show sign-in after sign out | auth.signOut.test.ts "AC1/AC2"; ProtectedRoute.test.tsx; e2e test 1 (/dashboard and /transactions) | unit pass; E2E not run |
-| AC3 | Captured refresh token rejected after sign out | test_sign_out_ends_session_api.py (3 tests) | not run |
+| AC3 | Captured refresh token rejected after sign out | test_sign_out_ends_session_api.py (3 tests); e2e sign-out.spec.ts test 3 (real cookie, replay -> 401) | CI passed on ff94b97 for the API test; E2E test 3 pending CI |
 | AC4 | Failed logout: warn, retry, no false success; local data cleared | auth.signOut.test.ts (500, network+retry); ProtectedRoute.test.tsx (failed, retry); e2e test 2 | unit pass; E2E not run |
 | AC5 | React Query cache cleared | auth.signOut.test.ts "AC5" | pass |
-| AC6 | In-flight refresh must not restore session | auth.signOut.test.ts "AC6" plus FINTRACK-60 regression test | pass |
+| AC6 | In-flight refresh must not restore session; logout waits for it | auth.signOut.test.ts "AC6" (order-proving, mutation-checked) plus FINTRACK-60 regression test | pass locally (10/10) |
 | AC7 | Browser test, runs in CI, asserts logout call | e2e/sign-out.spec.ts; `.github/workflows/ci-cd.yml` runs `playwright test` | written; CI result pending |
 | Extra | Double-click sends one logout | auth.signOut.test.ts "double-click" | pass |
 | Extra | Expired access token still signs out | "no bearer token" assertion (AC1 test) | pass |
@@ -52,6 +52,12 @@ No coverage percentage was measured. No CI run URL exists yet for this branch.
 
 ## Regression check
 Shared files touched from earlier stories: `apps/web/src/api/auth.ts` and `authStore.ts` (FINTRACK-60 silent refresh), `ProtectedRoute.tsx` (FINTRACK-52/57/58). The FINTRACK-60 bootstrap regression test and the existing ProtectedRoute tests passed in the vitest run above. The Python suite was not run.
+
+## Rework 2026-12-10 (Monty sent QA back: two MEDIUM test gaps)
+Gap 1, AC6 ordering. `auth.signOut.test.ts` "AC6" now holds the refresh response open with a hand-resolved deferred, drains microtasks and timers (5 x `setTimeout(0)`), asserts only `refresh requested` has happened and `/auth/logout` has not been called, then resolves the refresh and asserts the order `refresh requested -> refresh settled -> logout requested` with exactly one logout. Mutation check, actually run: commenting out `await waitForInFlightRefresh()` in `runSignOut` makes the AC6 test fail (`expected ['refresh requested','logout requested'] to equal ['refresh requested']`); restoring the line makes all 10 tests pass. (A second test in that file also failed under the mutation, as a knock-on: the leaked in-flight refresh from the failed test is module state.) `auth.ts` was restored with `git checkout`; no application code changed.
+Gap 2, E2E second visitor. Option taken: real login through the API. New E2E test 3 registers a throwaway user, logs in via `POST /api/v1/auth/login`, reads the real `refresh_token` from Set-Cookie, gives it to the browser context, signs out through the UI, then replays the captured token against `POST /api/v1/auth/refresh` with a jar-less request context and expects 401, then a second page and a reload both land on `/login`. Tests 1 and 2 keep the fake-token seed; the file's header comment now says they prove UI wiring only. The API-level proof in `test_sign_out_ends_session_api.py` stays.
+Not run locally: the new E2E test 3 (Docker daemon is not running, so no Postgres/Redis/API; it was only listed and typechecked) and the pytest suite. They are left to CI on the PR after the push. Run locally this rework: `npx vitest run src/api/auth.signOut.test.ts` 10/10 passed, `npx tsc --noEmit` exit 0, eslint clean on the two changed files, `npx playwright test --list` shows 3 tests. Bare `npx vitest run` still shows the same 5 Playwright-spec files failing to load, identical with my changes stashed.
+CI evidence supplied by Monty for the earlier commit ff94b97 (not a run of this rework): https://github.com/FolioEye/finance-tracker-app/actions/runs/48292502647 passed Test Suite (coverage 91.77%), E2E (Playwright), Security Scan.
 
 ## Recommendation
 Do not treat as release-ready until CI (pytest + Playwright) is green for this branch. Human approval gate stays on.
