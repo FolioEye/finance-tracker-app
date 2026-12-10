@@ -43,21 +43,71 @@ async function mockFinancialData(context: BrowserContext) {
 const API_URL = process.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 const PASSWORD = "StrongPass1";
 
+// Rate-limit isolation for the DIRECT API calls in Test 3 (register, login,
+// replay). Read from the code, not assumed:
+//  - /auth/register and /auth/refresh are slowapi-limited (5 per 15 min) and
+//    keyed on get_remote_address(request), i.e. request.client.host. In CI every
+//    caller is localhost, so the other specs' silent refreshes, Test 3's own
+//    page loads and Playwright retries share ONE bucket. Once it is spent the
+//    replay is answered 429 by the limiter, which proves nothing about
+//    revocation. The limit is not touched; this test just stops sharing the bucket.
+//  - CI starts `uvicorn apps.api.main:app --host localhost` with no proxy flags.
+//    uvicorn 0.32 (requirements.lock.txt) defaults to proxy_headers=True and
+//    forwarded_allow_ips="127.0.0.1" (env FORWARDED_ALLOW_IPS unset), so it
+//    rewrites client.host from X-Forwarded-For ONLY when the TCP peer is
+//    127.0.0.1. "localhost" can resolve to ::1, which is not trusted, so these
+//    calls target 127.0.0.1 explicitly.
+//  - Browser traffic (UI logout, silent refresh) cannot carry the header and
+//    keeps using the shared bucket; its outcome here is a redirect to /login
+//    whether it gets 401 or 429, so the budget it burns does not matter.
+// A fresh, unique address per test run (and per retry) keeps buckets disjoint
+// from every other spec. TEST-NET-3 (203.0.113.0/24, RFC 5737) is reserved for
+// documentation and never routable.
+const DIRECT_API_URL = API_URL.replace("//localhost", "//127.0.0.1");
+
+function uniqueClientIp(): string {
+  const n = Math.floor(Math.random() * 254) + 1;
+  return `203.0.113.${n}`;
+}
+
 // Registers a throwaway user and logs in through the real API, returning the
 // refresh_token the server issued. Read from the Set-Cookie header rather than
 // a cookie jar so the test does not depend on how a jar treats a Secure cookie
 // on http://localhost.
-async function loginViaApi(request: APIRequestContext): Promise<string> {
+async function loginViaApi(request: APIRequestContext, clientIp: string): Promise<string> {
+  const headers = { "X-Forwarded-For": clientIp };
   const email = `e2e-signout-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
-  const register = await request.post(`${API_URL}/api/v1/auth/register`, {
+  const register = await request.post(`${DIRECT_API_URL}/api/v1/auth/register`, {
     data: { email, password: PASSWORD, confirm_password: PASSWORD },
+    headers,
   });
-  expect(register.status()).toBe(201);
+  expect(register.status(), `register: ${register.status()} ${await register.text()}`).toBe(201);
 
-  const login = await request.post(`${API_URL}/api/v1/auth/login`, {
+  // CI attempt 1 (run 48483039477) got 401 here straight after a 201 register.
+  // Cause NOT confirmed. Leading hypothesis: the user insert is committed in the
+  // get_db_session dependency teardown (session.py get_session -> commit), and
+  // FastAPI 0.139 runs yield-dependency exit AFTER the response is sent, so a
+  // fast login can beat the commit. A lockout is ruled out (the login limiter is
+  // 5 per email+IP, this email is brand new). So: retry ONLY a 401, a few times
+  // with a short pause (well inside the 5-attempt budget), and put every status
+  // and body in the failure message so a real credential bug is not hidden.
+  const attempts: string[] = [];
+  let login = await request.post(`${DIRECT_API_URL}/api/v1/auth/login`, {
     data: { email, password: PASSWORD },
+    headers,
   });
-  expect(login.status()).toBe(200);
+  for (let i = 0; i < 3 && login.status() === 401; i++) {
+    attempts.push(`${login.status()} ${await login.text()}`);
+    await new Promise((resolve) => setTimeout(resolve, 250 * (i + 1)));
+    login = await request.post(`${DIRECT_API_URL}/api/v1/auth/login`, {
+      data: { email, password: PASSWORD },
+      headers,
+    });
+  }
+  expect(
+    login.status(),
+    `login: ${login.status()} ${await login.text()}; earlier 401s: ${JSON.stringify(attempts)}`,
+  ).toBe(200);
 
   const setCookie = login
     .headersArray()
@@ -142,7 +192,8 @@ test.describe("Sign out ends the session (FINTRACK-88)", () => {
     request,
   }) => {
     await mockFinancialData(context);
-    const refreshToken = await loginViaApi(request);
+    const clientIp = uniqueClientIp();
+    const refreshToken = await loginViaApi(request, clientIp);
 
     // Give the browser the real cookie, scoped exactly as the server scopes it,
     // so the UI's own logout call carries it.
@@ -171,12 +222,22 @@ test.describe("Sign out ends the session (FINTRACK-88)", () => {
     // The token captured before sign-out must now be dead. A fresh request
     // context has no jar, so the only credential is the header we set.
     const attacker = await playwrightRequest.newContext({
-      extraHTTPHeaders: { Cookie: `refresh_token=${refreshToken}` },
+      extraHTTPHeaders: {
+        Cookie: `refresh_token=${refreshToken}`,
+        "X-Forwarded-For": clientIp,
+      },
     });
     try {
-      const replay = await attacker.post(`${API_URL}/api/v1/auth/refresh`);
-      expect(replay.status()).toBe(401);
-      expect(await replay.text()).not.toContain("access_token");
+      const replay = await attacker.post(`${DIRECT_API_URL}/api/v1/auth/refresh`);
+      const replayBody = await replay.text();
+      // Exactly 401. A 429 means the limiter answered and revocation was never
+      // exercised, so it must FAIL (with the body below to say so), not pass.
+      expect(
+        replay.status(),
+        `replay refresh: ${replay.status()} ${replayBody} (429 = rate limiter answered, ` +
+          `X-Forwarded-For not honoured; revocation untested)`,
+      ).toBe(401);
+      expect(replayBody).not.toContain("access_token");
     } finally {
       await attacker.dispose();
     }
