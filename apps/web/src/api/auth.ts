@@ -1,6 +1,7 @@
-import { useMutation } from "@tanstack/react-query";
+import { type QueryClient, useMutation } from "@tanstack/react-query";
 
 import { apiRequest } from "./client";
+import { queryClient as appQueryClient } from "../lib/queryClient";
 import { useAuthStore } from "../store/authStore";
 
 export interface OAuthLoginResponse {
@@ -75,8 +76,16 @@ export function refreshSessionOnce(): Promise<RefreshResponse> {
 // reaches "done", so ProtectedRoute can never be left spinning.
 export async function bootstrapSession(): Promise<void> {
   const { setSession, markBootstrapped } = useAuthStore.getState();
+  // FINTRACK-88-AC6: remember which session this refresh belongs to. If the
+  // user signs out while it is in flight, clearSession() bumps the epoch and
+  // the token this refresh brings back must be thrown away, not applied.
+  const startedInEpoch = useAuthStore.getState().sessionEpoch;
   try {
     const result = await refreshSessionOnce();
+    if (useAuthStore.getState().sessionEpoch !== startedInEpoch) {
+      markBootstrapped();
+      return;
+    }
     setSession({
       accessToken: result.access_token,
       userId: result.user_id,
@@ -87,5 +96,79 @@ export async function bootstrapSession(): Promise<void> {
     });
   } catch {
     markBootstrapped();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// FINTRACK-88: sign out must end the session, not just forget the token.
+// ---------------------------------------------------------------------------
+
+export type SignOutResult = "signed_out" | "failed";
+
+export interface SignOutDeps {
+  queryClient: QueryClient;
+  logout: () => Promise<void>;
+}
+
+// FINTRACK-14's endpoint. Like /refresh, the only credential is the httpOnly
+// refresh_token cookie (sent via apiRequest's credentials: "include"); the
+// server revokes that token's jti and answers with a deleting Set-Cookie.
+// No Authorization header on purpose: an expired access token must not stop
+// a sign-out (FINTRACK-88 "access token has already expired" scenario).
+async function logoutRequest(): Promise<void> {
+  await apiRequest<unknown>("/api/v1/auth/logout", { method: "POST" });
+}
+
+const defaultSignOutDeps: SignOutDeps = { queryClient: appQueryClient, logout: logoutRequest };
+
+// One sign-out at a time per document, so a double-click sends exactly one
+// logout call and the second click cannot report a false failure
+// (FINTRACK-88 double-click scenario). Same pattern as refreshSessionOnce.
+let signOutInFlight: Promise<SignOutResult> | null = null;
+
+export function signOut(deps: Partial<SignOutDeps> = {}): Promise<SignOutResult> {
+  if (!signOutInFlight) {
+    signOutInFlight = runSignOut({ ...defaultSignOutDeps, ...deps }).finally(() => {
+      signOutInFlight = null;
+    });
+  }
+  return signOutInFlight;
+}
+
+// Order matters and is fail-safe:
+//  1. Drop local state first (token + cached financial data), whatever the
+//     server later says. On a shared computer the safer default is that
+//     nothing private stays on screen (Gatekeeper decision, 2026-12-09).
+//  2. Let any refresh already in flight settle BEFORE calling logout. That
+//     refresh rotates the cookie server-side; if logout went first it would
+//     revoke the old token and the rotated one would land in the browser
+//     still valid (FINTRACK-88-AC6). The epoch bump in step 1 already makes
+//     bootstrapSession discard the token it brings back.
+//  3. Only a successful logout counts as signed out (FINTRACK-88-AC4).
+async function runSignOut({ queryClient, logout }: SignOutDeps): Promise<SignOutResult> {
+  const store = useAuthStore.getState();
+  store.setSignOutStatus("pending");
+  store.clearSession();
+  await queryClient.cancelQueries();
+  queryClient.clear();
+
+  await waitForInFlightRefresh();
+
+  try {
+    await logout();
+  } catch {
+    // Deliberately no detail surfaced or logged: the UI message is fixed
+    // and an ApiError's text is server-controlled.
+    useAuthStore.getState().setSignOutStatus("failed");
+    return "failed";
+  }
+  useAuthStore.getState().setSignOutStatus("idle");
+  return "signed_out";
+}
+
+async function waitForInFlightRefresh(): Promise<void> {
+  if (inFlight) {
+    // Outcome is irrelevant here; we only need the cookie rotation finished.
+    await inFlight.catch(() => undefined);
   }
 }

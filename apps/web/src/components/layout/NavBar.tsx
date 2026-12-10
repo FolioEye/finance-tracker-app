@@ -1,6 +1,7 @@
 import { NavLink } from "react-router-dom";
 
 import { useAlerts } from "../../api/alerts";
+import { signOut } from "../../api/auth";
 import { useAuthStore } from "../../store/authStore";
 
 const NAV_LINKS = [
@@ -20,7 +21,7 @@ function navLinkClasses(isActive: boolean) {
 
 export function NavBar() {
   const email = useAuthStore((state) => state.email);
-  const clearSession = useAuthStore((state) => state.clearSession);
+  const signOutPending = useAuthStore((state) => state.signOutStatus === "pending");
   // Unread count only -- FINTRACK-57 AC4. Query is cheap (list is already
   // paginated server-side to sane sizes) and shares its cache with
   // AlertsPage's own useAlerts(false) call, so navigating there is instant.
@@ -55,10 +56,15 @@ export function NavBar() {
         </div>
         <div className="flex items-center gap-3">
           <span className="hidden text-sm text-slate-500 sm:inline">{email}</span>
+          {/* FINTRACK-88: signOut() revokes the server session via
+              POST /api/v1/auth/logout. Clearing the in-memory token alone
+              left the refresh_token cookie valid for up to 7 days. */}
           <button
             type="button"
-            onClick={clearSession}
-            className="rounded-md px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100"
+            data-testid="sign-out-button"
+            onClick={() => void signOut()}
+            disabled={signOutPending}
+            className="rounded-md px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
           >
             Sign out
           </button>
