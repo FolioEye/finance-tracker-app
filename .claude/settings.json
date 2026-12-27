@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "C:/Users/Monty/AppData/Local/Python/pythoncore-3.14-64/Scripts/graphify.EXE hook-guard read"
+            "command": "C:/Users/Monty/AppData/Local/Python/pythoncore-3.14-64/Scripts/graphify.EXE hook-guard read --strict"
           }
         ]
       }
